@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BotArena — Delivery Duel</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:18px}
+h1{margin:0 0 4px;font-size:30px}.sub{color:#94a3b8;margin-bottom:14px}
+nav button,button{background:#1e293b;color:#e2e8f0;border:1px solid #334155;border-radius:10px;padding:9px 14px;margin:3px;cursor:pointer;font-size:15px}
+nav button.active{background:#2563eb;border-color:#2563eb;color:#fff}
+.card{background:#1e293b;border-radius:14px;padding:16px;margin:12px 0}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.big{font-size:52px;font-weight:800;letter-spacing:1px}
+.seedline{font-size:48px;font-weight:800;color:#facc15}
+table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #334155;padding:7px 9px;text-align:left}
+select,input,textarea{background:#020617;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:8px;font-size:15px}
+textarea{width:100%;min-height:110px}pre{background:#020617;padding:14px;border-radius:12px;overflow:auto}
+.win{color:#4ade80;font-weight:700}.muted{color:#94a3b8}
+</style></head><body>
+<h1>🤖 BotArena: Delivery Duel</h1>
+<div class="sub">Sealed-bid delivery orders · 30 orders · 24 capacity each · cost 3/unit · lowest valid bid wins · ties go to seat A · same sequence twice, seats swapped · fully replayable from seed</div>
+<nav id="tabs"></nav>
+<div id="app"></div>
+<script type="module">
+import { REFERENCE_BOTS, runDuel, runLeaderboard, compareVersions, hashDuelLog } from './src/engine.js';
+
+const params = new URLSearchParams(location.search);
+const state = {
+  screen: params.get('screen') || 'arena',
+  botA: params.get('a') || 'sprint-v2',
+  botB: params.get('b') || 'taktik',
+  seed: Number(params.get('seed') || 42),
+  step: Number(params.get('step') || 0),
+  timer: null,
+};
+const SCREENS = [['arena','⚔️ Arena'],['replay','⏪ Replay'],['leaderboard','🏆 Leaderboard'],['versions','🔀 Version compare'],['developer','🛠️ Developer']];
+
+function botOptions(selected) {
+  return REFERENCE_BOTS.map(b =>
+    `<option value="${b.id}" ${b.id===selected?'selected':''}>${b.name}</option>`).join('');
+}
+function controls() {
+  return `<div class="card">Bot A <select id="botA">${botOptions(state.botA)}</select>
+  Bot B <select id="botB">${botOptions(state.botB)}</select>
+  Seed <input id="seed" type="number" value="${state.seed}" style="width:110px">
+  <button id="apply">Load duel</button></div>`;
+}
+function bindControls() {
+  const el = document.getElementById('apply');
+  if (!el) return;
+  el.onclick = () => {
+    state.botA = document.getElementById('botA').value;
+    state.botB = document.getElementById('botB').value;
+    state.seed = Number(document.getElementById('seed').value) || 42;
+    state.step = 0; render();
+  };
+}
+function flatRows(duel) { return duel.playings.flat(); }
+
+function renderArena(duel) {
+  const rows = flatRows(duel);
+  const shown = rows.slice(0, state.step);
+  const cur = shown[shown.length - 1];
+  const nameA = duel.botA, nameB = duel.botB;
+  // running totals across both playings up to current step
+  let totA = 0, totB = 0;
+  for (const r of shown) {
+    if (r.winner === nameA) totA += r.profit;
+    if (r.winner === nameB) totB += r.profit;
+  }
+  const done = state.step >= rows.length;
+  return `${controls()}
+  <div class="seedline">Seed ${duel.seed} · Log hash ${duel.hash}</div>
+  <div class="grid">
+    <div class="card"><h2>🔵 ${nameA}</h2><div class="big">${totA}</div>
+      <div class="muted">points so far</div></div>
+    <div class="card"><h2>🔴 ${nameB}</h2><div class="big">${totB}</div>
+      <div class="muted">points so far</div></div>
+  </div>
+  <div class="card">
+    <button id="play">▶ Play</button><button id="pause">⏸ Pause</button>
+    <button id="back">◀ Step back</button><button id="fwd">Step forward ▶</button>
+    <button id="restart">↺ Restart</button>
+    <span class="muted">Order ${Math.min(state.step,60)} / 60 (30 orders × 2 playings, seats swapped)</span>
+    ${cur ? `<h3>Playing ${cur.playing}, order ${cur.index}: size ${cur.size} units, ceiling ${cur.ceiling}, cost ${cur.cost}</h3>
+    <p>${cur.botA} (seat A) bid <b>${cur.bidA ?? 'pass'}</b> · ${cur.botB} (seat B) bid <b>${cur.bidB ?? 'pass'}</b></p>
+    <p>${cur.winner ? `<span class="win">🏆 ${cur.winner} wins</span> (${cur.why}), profit ${cur.profit}` : 'No valid bid — order unfilled'}
+    · Capacity left A ${cur.capacityA} / B ${cur.capacityB} · Playing score A ${cur.scoreA} : B ${cur.scoreB}</p>`
+    : '<p>Press Play or Step forward.</p>'}
+    ${done ? `<h2>Final: ${nameA} ${duel.totals[nameA]} — ${duel.totals[nameB]} ${nameB} · Winner: ${duel.winner}</h2>` : ''}
+  </div>`;
+}
+
+function renderReplay(duel) {
+  const rows = flatRows(duel);
+  const upto = Math.max(1, Math.min(state.step || 30, 60));
+  const body = rows.slice(0, upto).map(r =>
+    `<tr><td>${r.playing}.${r.index}</td><td>${r.size}u / ceil ${r.ceiling} / cost ${r.cost}</td>
+     <td>${r.botA}: ${r.bidA ?? 'pass'}${r.validA?'':' ✗'}</td>
+     <td>${r.botB}: ${r.bidB ?? 'pass'}${r.validB?'':' ✗'}</td>
+     <td>${r.winner ?? '—'}</td><td>${r.why}</td><td>${r.profit}</td>
+     <td>${r.capacityA}/${r.capacityB}</td></tr>`).join('');
+  return `${controls()}
+  <div class="seedline">Replay seed ${duel.seed} · Log hash ${duel.hash}</div>
+  <div class="card"><button id="back">◀ Step back</button><button id="fwd">Step forward ▶</button>
+  <span class="muted">Showing ${upto} / 60 orders. Same seed + same bots always reproduce this exact log.</span>
+  <table><tr><th>Order</th><th>Size/ceiling/cost</th><th>Seat A bid</th><th>Seat B bid</th><th>Winner</th><th>Why</th><th>Profit</th><th>Capacity A/B</th></tr>${body}</table>
+  <h3>Totals: ${duel.botA} ${duel.totals[duel.botA]} — ${duel.totals[duel.botB]} ${duel.botB} · Winner ${duel.winner}</h3></div>`;
+}
+
+function renderLeaderboard() {
+  const rows = runLeaderboard().map((r,i) =>
+    `<tr><td>${i+1}</td><td><b>${r.name}</b></td><td>${r.wins}</td><td>${r.draws}</td><td>${r.losses}</td><td><b>${r.points}</b></td><td>${r.avgScore}</td></tr>`).join('');
+  return `<div class="card"><h2>🏆 Leaderboard — round robin, every pair in both seat orders, seeds 42/7/2026</h2>
+  <p class="muted">League points: 3 per win, 1 per draw. ${REFERENCE_BOTS.length} built-in deterministic bots: ${REFERENCE_BOTS.map(b=>b.name).join(', ')}.</p>
+  <table><tr><th>#</th><th>Bot</th><th>W</th><th>D</th><th>L</th><th>Points</th><th>Avg score</th></tr>${rows}</table></div>`;
+}
+
+function renderVersions() {
+  const rows = compareVersions('sprint-v1','sprint-v2',['marge','taktik','zufall-fix'])
+    .map(r => `<tr><td>${r.opponent}</td><td>${r.seed}</td><td>${r.oldScore}</td><td>${r.newScore}</td>
+      <td class="${r.diff>=0?'win':''}">${r.diff>=0?'+':''}${r.diff}</td><td>${r.changedOrders} / 60</td></tr>`).join('');
+  return `<div class="card"><h2>🔀 Version comparison — Sprint v1 vs Sprint v2</h2>
+  <p class="muted">Same three opponents, same seeds. Changed orders = orders whose winner or profit changed between versions.</p>
+  <table><tr><th>Opponent</th><th>Seed</th><th>v1 score</th><th>v2 score</th><th>Diff</th><th>Changed orders</th></tr>${rows}</table></div>`;
+}
+
+function renderDeveloper(duel) {
+  return `<div class="card"><h2>🛠️ Developer — add your own bot</h2>
+  <p>A bot is a JavaScript function. It receives the visible state and returns an integer bid, or <code>null</code> to pass.
+  Valid bid: above cost (3 × size), at most the ceiling, and enough capacity left. Lowest valid bid wins; ties go to seat A.</p>
+  <pre>export const myBot = {
+  id: 'my-bot', name: 'My Bot',
+  decide(state) {
+    // state = { order: {index, size, ceiling}, capacityLeft,
+    //           ordersLeft, seat, score, opponentScore }
+    const cost = 3 * state.order.size;
+    if (state.capacityLeft &lt; state.order.size) return null;
+    const bid = cost + 2;
+    return bid &lt;= state.order.ceiling ? bid : null;
+  }
+};</pre>
+  <p>Add it to <code>REFERENCE_BOTS</code> in <code>game/src/engine.js</code> and it joins the arena and leaderboard.</p>
+  <h3>Export duel log (JSON)</h3>
+  <textarea id="exportBox" readonly>${JSON.stringify(duel)}</textarea>
+  <h3>Import duel log (JSON)</h3>
+  <textarea id="importBox" placeholder="Paste an exported duel log here"></textarea>
+  <button id="importBtn">Import & verify hash</button> <span id="importResult"></span></div>`;
+}
+
+function render() {
+  document.getElementById('tabs').innerHTML = SCREENS.map(([id,label]) =>
+    `<button data-screen="${id}" class="${state.screen===id?'active':''}">${label}</button>`).join('');
+  document.querySelectorAll('#tabs button').forEach(b =>
+    b.onclick = () => { state.screen = b.dataset.screen; render(); });
+  const duel = runDuel(state.botA, state.botB, state.seed);
+  const app = document.getElementById('app');
+  if (state.screen === 'arena') app.innerHTML = renderArena(duel);
+  else if (state.screen === 'replay') app.innerHTML = renderReplay(duel);
+  else if (state.screen === 'leaderboard') app.innerHTML = renderLeaderboard();
+  else if (state.screen === 'versions') app.innerHTML = renderVersions();
+  else app.innerHTML = renderDeveloper(duel);
+  bindControls();
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn; };
+  on('fwd', () => { state.step = Math.min(60, (state.step || (state.screen==='replay'?30:0)) + 1); render(); });
+  on('back', () => { state.step = Math.max(state.screen==='replay'?1:0, (state.step || (state.screen==='replay'?30:0)) - 1); render(); });
+  on('restart', () => { state.step = 0; render(); });
+  on('play', () => { clearInterval(state.timer);
+    state.timer = setInterval(() => { if (state.step >= 60) return clearInterval(state.timer);
+      state.step++; render(); }, 450); });
+  on('pause', () => clearInterval(state.timer));
+  on('importBtn', () => {
+    const out = document.getElementById('importResult');
+    try {
+      const log = JSON.parse(document.getElementById('importBox').value);
+      const recomputed = hashDuelLog(log);
+      out.textContent = recomputed === log.hash
+        ? `✅ Valid log: seed ${log.seed}, ${log.botA} vs ${log.botB}, winner ${log.winner}, hash ${log.hash}`
+        : `⚠️ Hash mismatch: stored ${log.hash}, recomputed ${recomputed}`;
+    } catch (e) { out.textContent = '⚠️ Not valid JSON duel log.'; }
+  });
+}
+render();
+</script></body></html>
