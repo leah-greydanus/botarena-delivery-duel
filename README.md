@@ -45,3 +45,7 @@ Add an entry `{ id, name, blurb, decide }` to `REFERENCE_BOTS` in
 `game/src/engine.js`. It immediately joins the arena selectors and the
 leaderboard. Built-in bots: Sprint v1, Sprint v2, Marge, Taktik,
 Zufall-fix — all deterministic.
+
+![competition](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b/competition/badge.svg)
+![rank](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b/leah-greydanus/botarena-delivery-duel/rank.svg)
+![reward](https://make.fun/badge/u-freigeist-build-botarena-a-replayable-duel-arena-99ce2e6b/reward.svg)
